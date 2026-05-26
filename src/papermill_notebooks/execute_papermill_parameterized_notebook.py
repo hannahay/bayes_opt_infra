@@ -14,7 +14,8 @@ NOTEBOOK_MAP = {
     "nrem_model": "NREM_model_check_no_entropy_rate_gen_parameterized.ipynb",
     "nrem_model_entropy_rates": "NREM_model_check_entropy_rate_smoothing_config_gen_parameterized.ipynb",
     "setup_baseline": "setup_baseline_duckdb_parameterized.ipynb",
-    # Add more mappings as needed
+    "sp_duckdb": "setup_sleep_profiler_duckdb_parameterized.ipynb",
+    "sp_val": "sleep_profiler_model_validation_parameterized.ipynb",
 }
 
 def load_config(config_path):
@@ -59,6 +60,7 @@ def main():
 
     # Load config
     parameters = load_config(config_file_path)
+    print(f"Parameters from {config_file_path}: {parameters}")
 
     # Set output notebook path
     if output_path is None:
@@ -67,6 +69,8 @@ def main():
         output_path = Path(output_path)
         if output_path.is_dir():
             output_path = output_path / f"{notebook_enum}_output.ipynb"
+        elif output_path.suffix.lower() not in (".ipynb",):
+            output_path = output_path.with_suffix(".ipynb")
         output_path = str(output_path)
 
     # Execute notebook
