@@ -11,7 +11,8 @@ if current_dir not in sys.path:
 # Map notebook enum to actual notebook file paths
 NOTEBOOK_MAP = {
     "summary_stats": "participant_summary_stats_for_bayes_reward_parameterized.ipynb",
-    "nrem_model": "NREM_model_check_and_adaptive_config_gen_parameterized.ipynb",
+    "nrem_model": "NREM_model_check_no_entropy_rate_gen_parameterized.ipynb",
+    "nrem_model_entropy_rates": "NREM_model_check_entropy_rate_smoothing_config_gen_parameterized.ipynb",
     "setup_baseline": "setup_baseline_duckdb_parameterized.ipynb",
     # Add more mappings as needed
 }
@@ -33,7 +34,7 @@ def main():
     Probably should run from sleepclass3 environment.
 
     Usage:
-        python papermill_notebook_execution.py <notebook> <config_file_path> [output_path]
+        python execute_papermill_parameterized_notebook.py <notebook_enum> <config_file_path> [output_path]
 
     Arguments:
         <notebook>         Enum-like string to select which notebook to run (see NOTEBOOK_MAP).
@@ -41,7 +42,7 @@ def main():
         [output_path]      (Optional) Path to save the executed notebook. If not provided, defaults to the config file's directory with the name <notebook>_output.ipynb.
     """
     if len(sys.argv) < 3 or len(sys.argv) > 4:
-        print("Usage: python papermill_notebook_execution.py <notebook> <config_file_path> [output_path]")
+        print("Usage: python execute_papermill_parameterized_notebook.py <notebook> <config_file_path> [output_path]")
         sys.exit(1)
 
     notebook_enum = sys.argv[1]

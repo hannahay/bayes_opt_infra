@@ -40,7 +40,7 @@ json format:
 
 """
 
-SESSIONS_TO_PROCESS_PATH = "/home/claysmyth/code/bayes_opt_infra/configs/attach_trials_to_experiment_config/attach_trials.json"
+SESSIONS_TO_PROCESS_PATH = "/home/hannac/Documents/code_refactor/bayes_opt_infra/configs/attach_trials_to_experiment_config/attach_trials.json"
 
 def attach_trials_to_experiment(cfg: DictConfig, sessions_list, trial_parameters):
 

@@ -7,6 +7,19 @@ from datetime import timedelta
 from sklearn.linear_model import LinearRegression
 import pickle
 import glob
+import os
+
+
+def _sklearn_classifier(wrapped):
+    """LDA/LogReg lives on CustomClusteringClassifier.classifier_model; wrapper is BaseModel.model."""
+    inner = getattr(wrapped, "model", None)
+    clf = getattr(inner, "classifier_model", None) if inner is not None else None
+    if clf is not None:
+        return clf
+    clf = getattr(wrapped, "classifier_model", None)
+    if clf is not None:
+        return clf
+    return wrapped
 
 
 def get_device_data(session_data_template_path, device_id, session_type, sessions_group, sort_col='localTime', non_null_col='Power_Band5', first_n_of_each_session_to_drop=0):
@@ -88,17 +101,35 @@ def average_over_time_segments_ensure_consistent_size(df: pl.DataFrame, time_col
 
 
 def get_model(device_id, model_path, model_group):
-    return pickle.load(open(glob.glob(model_path.format(device_id=device_id, model_group=model_group))[0], "rb"))
+    pattern = model_path.format(device_id=device_id, model_group=model_group)
+    matches = glob.glob(pattern)
+    if not matches:
+        # Fallback: look for any .pkl under the device/model_group directory
+        # (e.g. if model is saved as something other than model.pkl or in a subfolder)
+        base_dir = os.path.dirname(os.path.dirname(pattern))  # .../model_group/device_id
+        fallback_pattern = os.path.join(base_dir, "**", "*.pkl")
+        fallback_matches = glob.glob(fallback_pattern, recursive=True)
+        if fallback_matches:
+            # Use most recently modified
+            fallback_matches.sort(key=os.path.getmtime, reverse=True)
+            matches = [fallback_matches[0]]
+        else:
+            raise FileNotFoundError(
+                f"No model file found for device_id={device_id}, model_group={model_group}. "
+                f"Tried pattern: {pattern} "
+                f"and fallback {fallback_pattern}. "
+                f"The ClusterClassificationModel_* folders exist but contain no .pkl file—save or copy a model.pkl into one of them."
+            )
+    return pickle.load(open(matches[0], "rb"))
 
 
 def add_state_predictions(df, linear_model, feature_columns=['^Power_Band.*[5-8]$']):
     return df.with_columns(
-        pl.Series(name='State', values=linear_model.classifier_model.predict(df.select(feature_columns).to_numpy()))
+        pl.Series(name='State', values=_sklearn_classifier(linear_model).predict(df.select(feature_columns).to_numpy()))
     ).with_columns(
         pl.when(pl.col('State') == 0).then(pl.lit('Wake+REM')).otherwise(pl.lit('NREM')).alias('Adaptive_CurrentAdaptiveState_mapped'),
         # pl.lit(1).alias('Adaptive_CurrentProgramAmplitudesInMilliamps_1') # Give dummy amplitude to calculate reward
     )
-
 
 
 def extrapolate_column(
@@ -181,6 +212,7 @@ def add_running_average(df: pl.DataFrame, column_name: str) -> pl.DataFrame:
         (pl.col(column_name).cum_sum() / pl.col('index')).alias(f'{column_name}_running_average')
     ).drop('index')
 
+
 def plot_nights_power_band(
     nights: list[pl.DataFrame], 
     power_column: str = 'Power_Band5', 
@@ -208,8 +240,20 @@ def plot_nights_power_band(
         The figure object that can be saved to a file
     """
     
-    # Create figure with one subplot per night
+    # Handle empty nights list
     num_nights = len(nights)
+    if num_nights == 0:
+        print("WARNING: No nights data provided. Creating empty figure.")
+        fig, ax = plt.subplots(1, 1, figsize=(12, 6))
+        ax.text(0.5, 0.5, 'No nights data available', 
+                ha='center', va='center', transform=ax.transAxes, fontsize=14)
+        ax.set_xlabel('Time')
+        ax.set_ylabel('Power')
+        ax.set_title(f'{power_column} Power Band (No Data)')
+        plt.tight_layout()
+        return fig
+    
+    # Create figure with one subplot per night
     fig, axes = plt.subplots(num_nights, 1, figsize=(12, 3*num_nights))
     if num_nights == 1:
         axes = [axes]  # Ensure axes is always a list
@@ -334,8 +378,20 @@ def plot_nights_state_predictions(
         The figure object that can be saved to a file
     """
     
-    # Create figure with one subplot per night
+    # Handle empty nights list
     num_nights = len(nights)
+    if num_nights == 0:
+        print("WARNING: No nights data provided. Creating empty figure.")
+        fig, ax = plt.subplots(1, 1, figsize=(12, 6))
+        ax.text(0.5, 0.5, 'No nights data available', 
+                ha='center', va='center', transform=ax.transAxes, fontsize=14)
+        ax.set_xlabel('Time')
+        ax.set_ylabel('State')
+        ax.set_title('State Predictions (No Data)')
+        plt.tight_layout()
+        return fig
+    
+    # Create figure with one subplot per night
     fig, axes = plt.subplots(num_nights, 1, figsize=(12, 3*num_nights))
     if num_nights == 1:
         axes = [axes]  # Ensure axes is always a list
@@ -367,14 +423,17 @@ def plot_nights_state_predictions(
             state_mapping = {'Wake+REM': 0, 'NREM': 1}
             df_pd['State_Numeric'] = df_pd[state_column].map(state_mapping)
             
-            # Plot state predictions as a step function
-            axes[i].step(
-                df_pd['Time_Since_Start_Seconds'],
-                df_pd['State_Numeric'],
-                where='post',
+            # Filter out any rows with NaN values
+            plot_df = df_pd[['Time_Since_Start_Seconds', 'State_Numeric']].dropna()
+            
+            # Plot as scatter to make gaps in x-axis (missing data) transparent
+            axes[i].scatter(
+                plot_df['Time_Since_Start_Seconds'],
+                plot_df['State_Numeric'],
                 label=state_column,
                 color='blue',
-                linewidth=2
+                s=10,  # marker size
+                alpha=0.6
             )
             
             # Add horizontal lines for each state
@@ -389,7 +448,7 @@ def plot_nights_state_predictions(
             stats_text = f"Wake+REM: {state_counts.get('Wake+REM', 0)} ({state_counts.get('Wake+REM', 0)/total_samples*100:.1f}%)\n"
             stats_text += f"NREM: {state_counts.get('NREM', 0)} ({state_counts.get('NREM', 0)/total_samples*100:.1f}%)"
             
-            axes[i].text(0.02, 0.98, stats_text, transform=axes[i].transAxes, 
+            axes[i].text(0.80, 0.12, stats_text, transform=axes[i].transAxes, 
                         verticalalignment='top', bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))
             
             # Set plot properties
@@ -413,6 +472,7 @@ def plot_nights_state_predictions(
     plt.tight_layout(rect=[0, 0, 1, 0.97])
     
     return fig
+
 
 def find_binary_pattern_match(df: pl.DataFrame, column: str, window: list | np.ndarray, 
                              match_threshold: float = 1.0) -> tuple[int, pl.DataFrame]:

@@ -1,7 +1,10 @@
 import polars as pl
 import json
-import re
 from pathlib import Path
+
+# HostUnixTime is in milliseconds. Rows closer than this are treated as transient
+# startup snapshots; the earlier row is dropped and QA uses the later one.
+DETECTOR_SETTINGS_MIN_GAP_MS = 5 * 60 * 1000
 
 
 def check_stim_settings(data: pl.DataFrame, expected_amplitude: float = 1.0) -> bool:
@@ -57,12 +60,60 @@ def check_rcs_sense_settings(_: pl.DataFrame, sessions_df, **config) -> bool:
             if key not in session_settings.keys():
                 print(f"{key} not found in session_settings_df")
                 return True  # Check fails
-            if session_settings[key] != value:
+            # Compare unique values - allows for repeated values in actual
+            actual_unique = set(session_settings[key])
+            expected_unique = set(value)
+            if actual_unique != expected_unique:
                 print(f"{key} does not match expected value")
                 print(f"Expected: {value}, Actual: {session_settings[key]}")
                 return True  # Check fails
     
     return False  # All checks pass
+
+
+def _detector_settings_row_for_qa(
+    session_settings_df: pl.DataFrame,
+    min_gap_ms: int = DETECTOR_SETTINGS_MIN_GAP_MS,
+) -> dict:
+    """
+    Pick the detector-settings row to use for QA when a session CSV has multiple snapshots.
+
+    If a row follows the previous row within ``min_gap_ms``, the earlier row is treated as a
+    transient config at session start and is skipped. QA is run on the last row after this
+    filtering (typically the stable on-device settings).
+    """
+    if session_settings_df.height == 0:
+        raise ValueError("DetectorSettings.csv is empty")
+
+    if session_settings_df.height == 1 or "HostUnixTime" not in session_settings_df.columns:
+        row = session_settings_df.row(-1, named=True)
+    else:
+        sorted_df = session_settings_df.sort("HostUnixTime")
+        kept_row_indices = [0]
+        for i in range(1, sorted_df.height):
+            prev_time = sorted_df["HostUnixTime"][kept_row_indices[-1]]
+            curr_time = sorted_df["HostUnixTime"][i]
+            if (curr_time - prev_time) < min_gap_ms:
+                kept_row_indices[-1] = i
+            else:
+                kept_row_indices.append(i)
+
+        final_row_index = kept_row_indices[-1]
+        skipped = final_row_index
+        if skipped > 0:
+            gap_s = (
+                sorted_df["HostUnixTime"][final_row_index]
+                - sorted_df["HostUnixTime"][final_row_index - 1]
+            ) / 1000
+            print(
+                f"DetectorSettings: skipped {skipped} early row(s) "
+                f"(< {min_gap_ms / 60000:.0f} min before next update); "
+                f"using row {final_row_index + 1}/{sorted_df.height} "
+                f"({gap_s:.0f}s after previous kept row)"
+            )
+        row = sorted_df.row(final_row_index, named=True)
+
+    return {key: [value] for key, value in row.items()}
 
 
 def check_rcs_adaptive_settings(_: pl.DataFrame, sessions_df: pl.DataFrame, **config: dict) -> bool:
@@ -109,12 +160,14 @@ def check_rcs_adaptive_settings(_: pl.DataFrame, sessions_df: pl.DataFrame, **co
             session=session
         )
         session_settings_df = pl.read_csv(session_settings_csv_path)
+
+        min_gap_ms = int(config.get("detector_settings_min_gap_minutes", 5) * 60 * 1000)
+        session_settings = _detector_settings_row_for_qa(
+            session_settings_df, min_gap_ms=min_gap_ms
+        )
         
         # Get fractional fixed point value for scaling
         ffp_value = float(get_nested_value(template_settings, "Detection.LD0.FractionalFixedPointValue"))
-        
-        # Convert to dictionary for comparison
-        session_settings = session_settings_df.to_dict(as_series=False)
         
         # Check each mapping
         for csv_key, template_path in config["csv_to_template_field_mapping"]["detector"].items():

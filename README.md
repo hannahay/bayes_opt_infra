@@ -48,5 +48,33 @@ The pipeline is designed to be:
 [Configuration details here]
 
 ## Usage
-[Usage instructions here]
+
+### Manual run (Hydra CLI)
+
+```bash
+cd bayes_opt_infra
+conda activate RCS_SC_env
+python dags/main_bayes_opt_pipeline.py
+```
+
+### Scheduled run (Prefect, daily 5 PM Pacific)
+
+Requires Prefect server (`prefect server start`) and a worker.
+
+```bash
+# One-time: create pool + deploy (or after prefect.yaml changes)
+prefect work-pool create bayes-opt-local --type process  # skip if pool exists
+prefect deploy --all
+
+# Keep running in a separate terminal
+./scripts/start_prefect_worker.sh
+```
+
+Test without waiting for 5 PM:
+
+```bash
+prefect deployment run 'bayes-opt-main-pipeline/sleep-adbs-daily'
+```
+
+UI: http://127.0.0.1:4200
 

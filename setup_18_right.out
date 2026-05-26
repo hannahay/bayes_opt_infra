@@ -1,0 +1,9 @@
+nohup: ignoring input
+
+Executing:   0%|          | 0/10 [00:00<?, ?cell/s]
+Executing:  10%|█         | 1/10 [00:02<00:19,  2.21s/cell]
+Executing:  80%|████████  | 8/10 [00:02<00:00,  4.48cell/s]
+Executing:  80%|████████  | 8/10 [00:19<00:00,  4.48cell/s]
+Executing:  90%|█████████ | 9/10 [3:14:18<30:24, 1824.24s/cell]
+Executing: 100%|██████████| 10/10 [3:14:26<00:00, 1166.61s/cell]
+Executed /home/hannac/Documents/code_refactor/bayes_opt_infra/src/papermill_notebooks/setup_baseline_duckdb_parameterized.ipynb with parameters from /home/hannac/Documents/code_refactor/bayes_opt_infra/configs/rcs18_configs/setup_baseline_duckdb_right.yaml. Output: /home/hannac/Documents/code_refactor/bayes_opt_infra/configs/rcs18_configs/setup_baseline_duckdb_right.ipynb

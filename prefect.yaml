@@ -1,0 +1,23 @@
+# Prefect deployment for Sleep aDBS Bayesian optimization pipeline.
+# Deploy:  cd bayes_opt_infra && prefect deploy --all
+# Worker:   ./scripts/start_prefect_worker.sh
+
+name: bayes-opt-infra
+prefect-version: 3.6.16
+
+build: null
+push: null
+
+pull:
+  - prefect.deployments.steps.set_working_directory:
+      directory: /home/hannac/Documents/code_refactor/bayes_opt_infra
+
+deployments:
+  - name: sleep-adbs-daily
+    description: Daily Bayes opt pipeline for new Sleep aDBS sessions
+    entrypoint: dags/main_bayes_opt_pipeline.py:bayes_opt_main_pipeline
+    work_pool:
+      name: bayes-opt-local
+    schedules:
+      - cron: "0 17 * * *"
+        timezone: America/Los_Angeles

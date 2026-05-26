@@ -1,0 +1,45 @@
+block_size: 2
+completed_nights: []
+created_at: '2026-03-09T18:02:07.595500'
+current_index: 0
+file_paths:
+  c1_source:
+  - configs_and_globals/pilot_configs/adaptive_left.json
+  - configs_and_globals/pilot_configs/adaptive_right.json
+  c2_source:
+  - configs_and_globals/pilot_configs/continuous_left.json
+  - configs_and_globals/pilot_configs/continuous_right.json
+  destination:
+  - configs_and_globals/active_left.json
+  - configs_and_globals/active_right.json
+log: []
+n_nights: 24
+schedule:
+- 1
+- 0
+- 1
+- 0
+- 0
+- 1
+- 1
+- 0
+- 1
+- 0
+- 0
+- 1
+- 0
+- 1
+- 0
+- 1
+- 0
+- 1
+- 1
+- 0
+- 0
+- 1
+- 1
+- 0
+seed: 12
+treatment_map:
+  0: adaptive
+  1: continuous

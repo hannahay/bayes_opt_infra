@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from prefect import flow, tags
 from prefect.settings import PREFECT_API_URL
 from omegaconf import DictConfig, OmegaConf
@@ -6,9 +8,11 @@ from pathlib import Path
 import sys
 from dotenv import load_dotenv
 import os
-# Add project root to path
-project_root = Path(__file__).parent.parent
-sys.path.append(str(project_root))
+from typing import Optional
+# Add project root to path (insert so it's found regardless of cwd)
+project_root = Path(__file__).resolve().parent.parent
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
 
 from src.object_inits import *
 
@@ -23,8 +27,21 @@ if api_url:
 else:
     raise ValueError("PREFECT_API_URL not found in .env file")
 
+
+def _load_hydra_config() -> DictConfig:
+    """Load config_main for Prefect deployments (no Hydra CLI)."""
+    configs_dir = project_root / "configs"
+    with hydra.initialize_config_dir(
+        version_base=None,
+        config_dir=str(configs_dir),
+    ):
+        return hydra.compose(config_name="config_main")
+
+
 @flow(log_prints=True)
-def bayes_opt_main_pipeline(cfg: DictConfig):
+def bayes_opt_main_pipeline(cfg: Optional[DictConfig] = None):
+    if cfg is None:
+        cfg = _load_hydra_config()
 
     # Convert DictConfig to a dictionary
     config = OmegaConf.to_container(cfg, resolve=True)
