@@ -1,7 +1,13 @@
 import polars as pl
 import os
 from omegaconf import DictConfig
-from typing import List
+from typing import Callable, Dict, List
+
+from src.session_management.session_preprocessing import preprocess_RCS_bayes_opt_csv
+
+SESSION_TASK_REGISTRY: Dict[str, Callable[[pl.DataFrame], pl.DataFrame]] = {
+    "preprocess_RCS_bayes_opt_csv": preprocess_RCS_bayes_opt_csv,
+}
 
 # TODO: What shape should RCS incoming sessions be in?
 
@@ -115,11 +121,23 @@ class SessionManager:
         return filtered_df
 
     def _run_tasks(self, sessions: pl.DataFrame) -> pl.DataFrame:
-        """Run tasks for a given set of sessions."""
+        """Run configured preprocessing tasks on the session queue."""
         if self.tasks is None:
             return sessions
-        for task in self.tasks:
-            sessions = task(sessions)
+
+        if isinstance(self.tasks, dict):
+            task_names = self.tasks.keys()
+        else:
+            task_names = self.tasks
+
+        for task in task_names:
+            if callable(task):
+                sessions = task(sessions)
+                continue
+            task_fn = SESSION_TASK_REGISTRY.get(task)
+            if task_fn is None:
+                raise ValueError(f"Unknown session preprocessing task: {task}")
+            sessions = task_fn(sessions)
         return sessions
 
     def get_new_sessions(self, run_tasks: bool = False) -> pl.DataFrame:

@@ -11,6 +11,26 @@ def _load_template(template_path: Path) -> Dict[str, Any]:
         return json.load(f)
 
 
+def _write_json_atomic(destination_path: Path, payload: Dict[str, Any]) -> None:
+    """
+    Write JSON to destination_path.
+
+    If overwriting fails due to ownership (common on Dropbox shares where the
+    directory is writable but an existing file is owned by another user),
+    unlink the file then rewrite — allowed when the caller owns the directory.
+    """
+    try:
+        with open(destination_path, "w") as f:
+            json.dump(payload, f, indent=4)
+        return
+    except PermissionError:
+        if not destination_path.exists():
+            raise
+        destination_path.unlink()
+        with open(destination_path, "w") as f:
+            json.dump(payload, f, indent=4)
+
+
 def _map_parameters_to_template(
     template: Dict[str, Any],
     parameters: Dict[str, Any],
@@ -67,6 +87,14 @@ def ship_rcs_adaptive_configs_to_device(parameters: Dict[str, Any], participant_
     """
     shipped_files = {}
     participant = participant_info.select("RCS#").unique().item()
+    # Dropbox folder name may differ from RCS# (e.g. GaitR -> GaitRCS05)
+    aliases = config.get("dropbox_participant_aliases") or {}
+    dropbox_participant = aliases.get(participant, participant)
+    if dropbox_participant != participant:
+        print(
+            f"Using Dropbox participant alias {participant} -> {dropbox_participant} "
+            f"for shipment destination"
+        )
 
     # Process each side (Left/Right)
     for side, template_path in config["adaptive_config_templates"].items():
@@ -107,15 +135,30 @@ def ship_rcs_adaptive_configs_to_device(parameters: Dict[str, Any], participant_
         
         # Write updated template to destination
         destination_path = Path(config["shipment_destination_path"].format(
-            participant=participant
+            participant=dropbox_participant
         )) / f"adaptive_config_{side[0]}.json"
         
         # Ensure destination directory exists
-        destination_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            destination_path.parent.mkdir(parents=True, exist_ok=True)
+        except PermissionError as e:
+            raise PermissionError(
+                f"Cannot create Dropbox shipment dir {destination_path.parent}. "
+                f"RCS#={participant}, dropbox_participant={dropbox_participant}. "
+                f"Check dropbox_participant_aliases and folder permissions. Original error: {e}"
+            ) from e
         
-        # Write updated template
-        with open(destination_path, 'w') as f:
-            json.dump(updated_template, f, indent=4)
+        # Write updated template. Existing files may be owned by another user
+        # (e.g. starrlab, mode 644) while the directory is writable by hannac —
+        # unlink then rewrite when a direct overwrite is denied.
+        try:
+            _write_json_atomic(destination_path, updated_template)
+        except PermissionError as e:
+            raise PermissionError(
+                f"Cannot write shipped config to {destination_path}. "
+                f"You may need write access to that Dropbox folder "
+                f"(or delete/chown the existing file). Original error: {e}"
+            ) from e
         
         shipped_files[side] = str(destination_path)
     

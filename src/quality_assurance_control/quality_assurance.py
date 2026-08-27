@@ -218,6 +218,66 @@ def check_rcs_adaptive_settings(_: pl.DataFrame, sessions_df: pl.DataFrame, **co
     return False  # All checks pass
 
 
+def _normalize_stim_group(group: str) -> str:
+    """Normalize stim group labels to a single letter (e.g. 'D', 'GroupD' -> 'D')."""
+    group = str(group).strip().upper()
+    if group.startswith("GROUP") and len(group) > 5:
+        return group[-1]
+    return group
+
+
+def check_rcs_active_stim_group(_: pl.DataFrame, sessions_df: pl.DataFrame, **config: dict) -> bool:
+    """
+    Check that the expected stim group is selected on the device.
+
+    Reads ``activeGroup`` from StimSettings.csv (using the same snapshot-selection
+    logic as detector QA when multiple rows exist).
+
+    Returns True if check fails (bad data), False if passes.
+    """
+    expected_group = _normalize_stim_group(config.get("expected_active_group", "D"))
+
+    for session in sessions_df.iter_rows(named=True):
+        device_id = session["RCS#"] + session["Side"][0]
+        session_id = session["Session#"]
+
+        stim_settings_path = config["session_stim_settings_csv_template_path"].format(
+            device=device_id,
+            session=session_id,
+        )
+        stim_settings_df = pl.read_csv(stim_settings_path)
+
+        if "activeGroup" not in stim_settings_df.columns:
+            print(f"activeGroup not found in {stim_settings_path}")
+            return True
+
+        min_gap_ms = int(config.get("settings_min_gap_minutes", 5) * 60 * 1000)
+        stim_settings = _detector_settings_row_for_qa(
+            stim_settings_df, min_gap_ms=min_gap_ms
+        )
+        active_group = _normalize_stim_group(stim_settings["activeGroup"][0])
+
+        print(
+            f"Checking active stim group for {device_id} session {session_id}: "
+            f"expected {expected_group}, found {active_group}"
+        )
+
+        if active_group != expected_group:
+            stim_params = stim_settings.get("stimParams_prog1", ["?"])[0]
+            rate_key = f"Group{active_group}_RateInHz"
+            active_rate = stim_settings.get(rate_key, ["?"])[0]
+            expected_rate_key = f"Group{expected_group}_RateInHz"
+            expected_rate = stim_settings.get(expected_rate_key, ["?"])[0]
+            print(
+                f"Wrong active stim group: expected Group{expected_group} "
+                f"({expected_rate} Hz), found Group{active_group} "
+                f"({active_rate} Hz); stimParams_prog1={stim_params}"
+            )
+            return True
+
+    return False
+
+
 def check_if_both_sides_are_present(_: pl.DataFrame, sessions_df: pl.DataFrame, **config: dict) -> bool:
     """
     Check if all sides in the current_target_amps_path are present in the sessions_df.
@@ -226,7 +286,10 @@ def check_if_both_sides_are_present(_: pl.DataFrame, sessions_df: pl.DataFrame, 
 
     participant = sessions_df["RCS#"].unique()[0]
     # Read the current_target_amps_path file
-    with open(Path(config['current_target_amps_path'].format(participant=participant)), 'r') as f:
+    with open(
+        Path(config['current_target_amps_path'].format(participant=participant)),
+        encoding='utf-8-sig',
+    ) as f:
         target_amps = json.load(f)
     
     # Get the set of sides present in sessions_df

@@ -66,7 +66,13 @@ class ExperimentTracker:
             raise RuntimeError("No active Ax client. Call update_context first.")
         
         if len(self._ax_client.generation_strategy.experiment.trials) == 0:
+            from src.experiment_tracker.context_update_funcs import (
+                validate_fixed_features_against_search_space,
+            )
             parameters = self.first_trial_init_function(self.current_participant)
+            parameters = validate_fixed_features_against_search_space(
+                parameters, self._ax_client
+            )
             fixed_features = FixedFeatures(parameters=parameters)
             parameterization, trial_index = self._ax_client.get_next_trial(fixed_features=fixed_features)
             self.current_trial_index = trial_index

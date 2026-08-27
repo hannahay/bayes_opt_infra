@@ -101,6 +101,12 @@ def average_over_time_segments_ensure_consistent_size(df: pl.DataFrame, time_col
 
 
 def get_model(device_id, model_path, model_group):
+    """Load the most recently modified model matching model_path.
+
+    Matches are sorted by mtime (newest first). Using filesystem/glob order
+    alone can pick an older ClusterClassificationModel_* whose sklearn State0/1
+    labels disagree with sklearn_state_to_NREM_mapping.json from a newer train.
+    """
     pattern = model_path.format(device_id=device_id, model_group=model_group)
     matches = glob.glob(pattern)
     if not matches:
@@ -108,26 +114,65 @@ def get_model(device_id, model_path, model_group):
         # (e.g. if model is saved as something other than model.pkl or in a subfolder)
         base_dir = os.path.dirname(os.path.dirname(pattern))  # .../model_group/device_id
         fallback_pattern = os.path.join(base_dir, "**", "*.pkl")
-        fallback_matches = glob.glob(fallback_pattern, recursive=True)
-        if fallback_matches:
-            # Use most recently modified
-            fallback_matches.sort(key=os.path.getmtime, reverse=True)
-            matches = [fallback_matches[0]]
-        else:
+        matches = glob.glob(fallback_pattern, recursive=True)
+        if not matches:
             raise FileNotFoundError(
                 f"No model file found for device_id={device_id}, model_group={model_group}. "
                 f"Tried pattern: {pattern} "
                 f"and fallback {fallback_pattern}. "
                 f"The ClusterClassificationModel_* folders exist but contain no .pkl file—save or copy a model.pkl into one of them."
             )
-    return pickle.load(open(matches[0], "rb"))
+    matches.sort(key=os.path.getmtime, reverse=True)
+    selected = matches[0]
+    print(f"Loading model: {selected}")
+    return pickle.load(open(selected, "rb"))
 
 
-def add_state_predictions(df, linear_model, feature_columns=['^Power_Band.*[5-8]$']):
+def expected_n_features_from_model_group(model_group: str) -> int:
+    """
+    Infer LDA input dimension from embeddable model group name (training data source).
+
+    Must match sleep_aDBS_model_dev database_* yaml band selections.
+    """
+    if "no_alphaTheta" in model_group:
+        return 3  # Power_Band5, 7, 8
+    two_band_markers = (
+        "delta_alphaTheta",
+        "delta_beta",
+        "beta_gamma",
+        "delta_gamma",
+        "deltagamma",
+    )
+    if any(marker in model_group for marker in two_band_markers):
+        return 2
+    if "delta" in model_group:
+        return 1  # delta-only (Power_Band5)
+    return 4  # full four-band models
+
+
+def add_state_predictions(
+    df,
+    linear_model,
+    feature_columns=['^Power_Band.*[5-8]$'],
+    nrem_state=1,
+):
+    """Add canonical states: State 1=NREM and State 0=Wake+REM."""
+    if nrem_state not in (0, 1):
+        raise ValueError(f"nrem_state must be 0 or 1, got {nrem_state!r}")
+
+    predictions = _sklearn_classifier(linear_model).predict(
+        df.select(feature_columns).to_numpy()
+    )
+    if nrem_state == 0:
+        predictions = 1 - predictions
+
     return df.with_columns(
-        pl.Series(name='State', values=_sklearn_classifier(linear_model).predict(df.select(feature_columns).to_numpy()))
+        pl.Series(name='State', values=predictions)
     ).with_columns(
-        pl.when(pl.col('State') == 0).then(pl.lit('Wake+REM')).otherwise(pl.lit('NREM')).alias('Adaptive_CurrentAdaptiveState_mapped'),
+        pl.when(pl.col('State') == 1)
+        .then(pl.lit('NREM'))
+        .otherwise(pl.lit('Wake+REM'))
+        .alias('Adaptive_CurrentAdaptiveState_mapped'),
         # pl.lit(1).alias('Adaptive_CurrentProgramAmplitudesInMilliamps_1') # Give dummy amplitude to calculate reward
     )
 

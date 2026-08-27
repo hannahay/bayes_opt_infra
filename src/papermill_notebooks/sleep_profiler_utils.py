@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 import polars as pl
 from sklearn.metrics import (
     accuracy_score,
@@ -532,10 +534,7 @@ def plot_confusion_matrix(
     ax.set_yticklabels(["GT State 0 (Wake+REM)", "GT State 1 (NREM)"])
     ax.set_xlabel("Predicted State")
     ax.set_ylabel("Ground truth (from SleepStage)")
-    full_title = title
-    if metrics:
-        full_title += "\n" + _recall_metrics_caption(metrics)
-    ax.set_title(full_title, fontsize=10)
+    ax.set_title(title, fontsize=10)
     for i in range(2):
         for j in range(2):
             ax.text(j, i, int(cm_arr[i, j]), ha="center", va="center", color="black", fontsize=11)
@@ -599,10 +598,7 @@ def plot_state_and_sleep_stage(
         ax_pred.set_yticks([0, 1])
         ax_pred.set_yticklabels(["Pred 0 Wake+REM", "Pred 1 NREM"], fontsize=8)
         ax_pred.set_ylim(-0.15, 1.15)
-        recall_line = ""
-        if metrics_by_session and session_id in metrics_by_session:
-            recall_line = "\n" + _recall_metrics_caption(metrics_by_session[session_id])
-        ax_pred.set_title(f"Model `State` (predicted){recall_line}", fontsize=9)
+        ax_pred.set_title("Model `State` (predicted)", fontsize=9)
         ax_pred.set_xlim(0, max_x_axis)
         ax_pred.grid(True, alpha=0.3)
 
@@ -653,49 +649,209 @@ def plot_state_and_sleep_stage(
     return fig
 
 
-def plot_recall_summary_table(
+def _session_dot_jitter(n_sessions: int, span: float) -> np.ndarray:
+    if n_sessions <= 1:
+        return np.array([0.0])
+    return np.linspace(-span, span, n_sessions)
+
+
+def _draw_bars_and_session_dots(
+    ax: plt.Axes,
+    x_centers: np.ndarray,
+    bar_width: float,
+    aggregate_values: List[Optional[float]],
+    session_values_by_metric: List[List[float]],
+    colors: List[str],
+) -> None:
+    """Draw aggregate bars with per-session dots at each x position."""
+    for x0, agg, sess_vals, color in zip(
+        x_centers, aggregate_values, session_values_by_metric, colors
+    ):
+        if agg is not None:
+            ax.bar(
+                x0,
+                agg,
+                width=bar_width,
+                color=color,
+                alpha=0.75,
+                edgecolor="white",
+                linewidth=0.8,
+            )
+        valid = [float(v) for v in sess_vals if v is not None and not np.isnan(v)]
+        if valid:
+            jitter = _session_dot_jitter(len(valid), bar_width * 0.22)
+            ax.scatter(
+                x0 + jitter,
+                valid,
+                s=52,
+                c="#1a1a1a",
+                alpha=0.85,
+                zorder=5,
+                edgecolors="white",
+                linewidths=0.6,
+            )
+
+
+def _style_recall_axis(ax: plt.Axes, *, ylabel: str = "Recall", title: str = "") -> None:
+    ax.set_ylim(0, 1.05)
+    ax.set_ylabel(ylabel)
+    if title:
+        ax.set_title(title, fontsize=10)
+    ax.grid(True, axis="y", alpha=0.3)
+    ax.axhline(1.0, color="gray", linewidth=0.5, linestyle=":")
+
+
+def plot_recall_summary_bars(
     per_session_metrics: List[Dict[str, Any]],
     aggregate_metrics: Dict[str, Any],
     output_path: Optional[str] = None,
     close: bool = True,
 ) -> plt.Figure:
-    """Large text figure so recall is visible in the notebook (not only stdout)."""
-    lines = [
-        "BINARY RECALL (gt_binary from SleepStage; State = model prediction)",
-        "  State 1 = NREM, State 0 = Wake+REM",
-        "",
-    ]
-    for m in per_session_metrics:
-        sid = m.get("session_id", "?")
-        lines.append(f"{sid}")
-        lines.append(f"  {_recall_metrics_caption(m)}")
-        per_stage = m.get("per_sleep_stage")
-        if per_stage:
-            lines.append("  Per SleepStage (fraction predicted as each State):")
-            lines.extend(_format_per_sleep_stage_lines(per_stage))
-        lines.append("")
-    if aggregate_metrics.get("n_samples", 0) > 0:
-        lines.append("ALL SESSIONS (aggregate)")
-        lines.append(f"  {_recall_metrics_caption(aggregate_metrics)}")
-        per_stage = aggregate_metrics.get("per_sleep_stage")
-        if per_stage:
-            lines.append("  Per SleepStage:")
-            lines.extend(_format_per_sleep_stage_lines(per_stage))
-    else:
-        lines.append("ALL SESSIONS: no evaluated samples")
+    """
+    Bar charts for recall: aggregate bars with per-session dots overlaid.
 
-    n_lines = len(lines)
-    fig, ax = plt.subplots(figsize=(12, max(2.5, 0.35 * n_lines)))
-    ax.axis("off")
-    ax.text(
-        0.02,
-        0.98,
-        "\n".join(lines),
+    Top panel: binary gt (Wake+REM vs NREM). Bottom: State 0/1 rate per SleepStage code.
+    """
+    fig, axes = plt.subplots(2, 1, figsize=(11, 9), gridspec_kw={"height_ratios": [1, 1.6]})
+
+    # --- Binary recall ---
+    ax_bin = axes[0]
+    bin_labels = ["State 0\n(gt Wake+REM)", "State 1\n(gt NREM)"]
+    bin_colors = ["#4C78A8", "#E45756"]
+    x_bin = np.array([0.0, 1.0])
+    agg_bin = [
+        aggregate_metrics.get("recall_wake_rem"),
+        aggregate_metrics.get("recall_nrem"),
+    ]
+    sess_bin = [
+        [m["recall_wake_rem"] for m in per_session_metrics if m.get("recall_wake_rem") is not None],
+        [m["recall_nrem"] for m in per_session_metrics if m.get("recall_nrem") is not None],
+    ]
+    _draw_bars_and_session_dots(ax_bin, x_bin, 0.5, agg_bin, sess_bin, bin_colors)
+    ax_bin.set_xticks(x_bin)
+    ax_bin.set_xticklabels(bin_labels, fontsize=9)
+    _style_recall_axis(
+        ax_bin,
+        title="Binary recall (bars = all sessions pooled; dots = per session)",
+    )
+    n_agg = aggregate_metrics.get("n_samples", 0)
+    acc = aggregate_metrics.get("accuracy")
+    acc_txt = f"{acc:.3f}" if acc is not None else "—"
+    ax_bin.text(
+        0.99,
+        0.97,
+        f"n={n_agg}  accuracy={acc_txt}",
+        transform=ax_bin.transAxes,
+        ha="right",
         va="top",
-        ha="left",
-        family="monospace",
-        fontsize=11,
-        transform=ax.transAxes,
+        fontsize=9,
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="white", alpha=0.8),
+    )
+    ax_bin.legend(
+        handles=[
+            Patch(facecolor=bin_colors[0], alpha=0.75, label="State 0 (aggregate)"),
+            Patch(facecolor=bin_colors[1], alpha=0.75, label="State 1 (aggregate)"),
+            Line2D(
+                [0],
+                [0],
+                marker="o",
+                color="w",
+                markerfacecolor="#1a1a1a",
+                markersize=8,
+                label="Session",
+            ),
+        ],
+        loc="lower right",
+        fontsize=8,
+    )
+
+    # --- Per SleepStage ---
+    ax_stage = axes[1]
+    agg_per_stage = aggregate_metrics.get("per_sleep_stage") or {}
+    stage_keys = sorted(agg_per_stage.keys(), key=int)
+    if not stage_keys:
+        ax_stage.text(0.5, 0.5, "No per-stage data", ha="center", va="center", transform=ax_stage.transAxes)
+    else:
+        n_stages = len(stage_keys)
+        group_spacing = 1.0
+        x_groups = np.arange(n_stages) * group_spacing
+        bar_w = 0.32
+        x_state0 = x_groups - bar_w / 2
+        x_state1 = x_groups + bar_w / 2
+
+        stage_xtick_labels = []
+        agg_s0, agg_s1 = [], []
+        sess_s0, sess_s1 = [], []
+
+        for sk in stage_keys:
+            row = agg_per_stage[sk]
+            stage = row.get("sleep_stage", sk)
+            label = row.get("label", STAGE_LABELS.get(int(stage), ""))
+            stage_xtick_labels.append(f"{stage}\n{label}")
+
+            agg_s0.append(row.get("recall_state_0"))
+            agg_s1.append(row.get("recall_state_1"))
+
+            s0_vals, s1_vals = [], []
+            for m in per_session_metrics:
+                ps = m.get("per_sleep_stage") or {}
+                if sk not in ps:
+                    continue
+                pr = ps[sk]
+                if pr.get("n", 0) == 0:
+                    continue
+                if pr.get("recall_state_0") is not None:
+                    s0_vals.append(pr["recall_state_0"])
+                if pr.get("recall_state_1") is not None:
+                    s1_vals.append(pr["recall_state_1"])
+            sess_s0.append(s0_vals)
+            sess_s1.append(s1_vals)
+
+        _draw_bars_and_session_dots(
+            ax_stage,
+            x_state0,
+            bar_w,
+            agg_s0,
+            sess_s0,
+            ["#72B7B2"] * n_stages,
+        )
+        _draw_bars_and_session_dots(
+            ax_stage,
+            x_state1,
+            bar_w,
+            agg_s1,
+            sess_s1,
+            ["#F58518"] * n_stages,
+        )
+        ax_stage.set_xticks(x_groups)
+        ax_stage.set_xticklabels(stage_xtick_labels, fontsize=9)
+        ax_stage.set_xlabel("SleepStage")
+        _style_recall_axis(
+            ax_stage,
+            title="Per SleepStage: fraction predicted as each State",
+        )
+        ax_stage.legend(
+            handles=[
+                Patch(facecolor="#72B7B2", alpha=0.75, label="State 0 (aggregate)"),
+                Patch(facecolor="#F58518", alpha=0.75, label="State 1 (aggregate)"),
+                Line2D(
+                    [0],
+                    [0],
+                    marker="o",
+                    color="w",
+                    markerfacecolor="#1a1a1a",
+                    markersize=8,
+                    label="Session",
+                ),
+            ],
+            loc="upper right",
+            fontsize=8,
+        )
+
+    fig.suptitle(
+        "Recall summary (bars = pooled across sessions; dots = individual sessions)",
+        fontsize=12,
+        y=1.01,
     )
     plt.tight_layout()
     if output_path:
@@ -703,6 +859,10 @@ def plot_recall_summary_table(
     if close:
         plt.close(fig)
     return fig
+
+
+# Backward-compatible alias
+plot_recall_summary_table = plot_recall_summary_bars
 
 
 def _positive_finite_power(values: np.ndarray) -> np.ndarray:
@@ -901,7 +1061,7 @@ def show_validation_results(
     notebook_figures: List[Optional[plt.Figure]] = []
 
     notebook_figures.append(
-        plot_recall_summary_table(
+        plot_recall_summary_bars(
             per_session_metrics,
             aggregate_metrics,
             os.path.join(output_dir, "recall_summary.png"),
@@ -963,49 +1123,14 @@ def print_recall_summary(
     nrem_stage_codes: List[int],
     wake_rem_stage_codes: List[int],
 ) -> None:
-    """Print human-readable recall table to notebook stdout."""
-    print("\n" + "=" * 60)
+    """Brief stdout pointer; full metrics are in recall_summary.png and recall_metrics.json."""
+    n_sessions = len(per_session_metrics)
+    n_samples = aggregate_metrics.get("n_samples", 0)
     print(
-        "RECALL SUMMARY (gt from SleepStage NREM={}, Wake+REM={}; "
-        "pred State column from model: State 1=NREM, State 0=Wake+REM)".format(
-            nrem_stage_codes, wake_rem_stage_codes
-        )
+        f"\nRecall: {n_sessions} session(s), {n_samples} pooled windows — "
+        f"see recall_summary.png (bars = aggregate, dots = sessions). "
+        f"GT NREM={nrem_stage_codes}, Wake+REM={wake_rem_stage_codes}.\n"
     )
-    print("=" * 60)
-    for m in per_session_metrics:
-        sid = m.get("session_id", "?")
-        rn = m.get("recall_nrem")
-        rw = m.get("recall_wake_rem")
-        n = m.get("n_samples", 0)
-        print(
-            f"  {sid}: n={n}  "
-            f"recall_State1_given_gt_NREM={rn:.3f}  "
-            f"recall_State0_given_gt_WakeREM={rw:.3f}"
-            if rn is not None and rw is not None
-            else f"  {sid}: n={n}"
-        )
-        per_stage = m.get("per_sleep_stage")
-        if per_stage:
-            print("    Per SleepStage (Recall State k = fraction predicted as State k):")
-            for line in _format_per_sleep_stage_lines(per_stage, indent="      "):
-                print(line)
-    print("-" * 60)
-    agg = aggregate_metrics
-    if agg.get("n_samples", 0) > 0:
-        print(
-            f"  ALL SESSIONS: n={agg['n_samples']}  "
-            f"recall_State1={agg['recall_nrem']:.3f}  "
-            f"recall_State0={agg['recall_wake_rem']:.3f}  "
-            f"accuracy={agg['accuracy']:.3f}"
-        )
-        per_stage = agg.get("per_sleep_stage")
-        if per_stage:
-            print("    Per SleepStage (aggregate):")
-            for line in _format_per_sleep_stage_lines(per_stage, indent="      "):
-                print(line)
-    else:
-        print("  ALL SESSIONS: no samples (all sessions skipped or failed)")
-    print("=" * 60 + "\n")
 
 
 def ensure_session_number_column(df: pl.DataFrame, session_id: str) -> pl.DataFrame:

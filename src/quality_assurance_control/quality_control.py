@@ -7,8 +7,14 @@ import warnings
 def check_rcs_data_completeness(data: pl.DataFrame, _: pl.DataFrame, **config: dict) -> bool:
     # TODO: Check both left and right... sum should be >= 2 hours
     """
-    Check if data has sufficient non-null values.
+    Check if data has sufficient non-null adaptive-state coverage.
     Returns True if check fails (insufficient data), False if passes.
+
+    Adaptive_CurrentAdaptiveState may be logged only on transitions; the data
+    source forward-fills it (keeping Adaptive_CurrentAdaptiveState_original).
+    Completeness is measured by wall-clock span of non-null state when
+    localTime/DerivedTime is available; otherwise falls back to row count /
+    sample_rate.
     
     Parameters
     ----------
@@ -20,7 +26,7 @@ def check_rcs_data_completeness(data: pl.DataFrame, _: pl.DataFrame, **config: d
         Configuration dictionary containing:
         - min_completeness: float (hours) # Data sum across both hemispheres need to be >= min_completeness to be considered "good enough".
             If only one hemisphere, require half the completeness.
-        - sample_rate: float (Hz) # Default to once per 15 seconds
+        - sample_rate: float (Hz) # Fallback when timestamps are unavailable
         
         Deprecated. If we want to filter on target amplitude, we need the following:
         - nrem_state_base_path: str (path template with {participant} and {device} placeholders)
@@ -29,41 +35,17 @@ def check_rcs_data_completeness(data: pl.DataFrame, _: pl.DataFrame, **config: d
     SECONDS_PER_HOUR = 60 * 60
     # Get participant and device info from data
     data_rec_lengths = {}
-    for i, (side, data) in enumerate(data.items()):
-        # device = participant + side[0]
-        # device = data.select("device").item()
-        
-        # # Load NREM state mapping
-        # nrem_state_path = config["nrem_state_base_path"].format(
-        #     participant=participant,
-        #     device=device
-        # )
-        # try:
-        #     with open(nrem_state_path, 'r') as f:
-        #         nrem_state_mapping = json.load(f)
-        # except Exception as e:
-        #     warnings.warn(f"Failed to load NREM state mapping from {nrem_state_path}: {str(e)}")
-        #     return True
-        
-        # # Load current adaptive config
-        # current_params_path = config["current_target_amps_path"].format(
-        #     participant=participant,
-        #     device=device
-        # )
-        # try:
-        #     with open(current_params_path, 'r') as f:
-        #         current_params = json.load(f)
-        # except Exception as e:
-        #     warnings.warn(f"Failed to load current params from {current_params_path}: {str(e)}")
-        #     return True
-
-        side_length = data.filter(
+    for i, (side, side_data) in enumerate(data.items()):
+        state_present = side_data.filter(
             pl.col("Adaptive_CurrentAdaptiveState").is_not_null()
-        ).height
+        )
 
-        sample_rate = config.get("sample_rate", 1)
-        length_in_hours = side_length / sample_rate / SECONDS_PER_HOUR
+        length_in_hours = _recording_hours_from_state(state_present, config)
         data_rec_lengths[side] = length_in_hours
+        print(
+            f"QC completeness [{side}]: {length_in_hours:.3f} h "
+            f"({state_present.height} non-null Adaptive_CurrentAdaptiveState rows)"
+        )
 
         
     # Check data length
@@ -78,6 +60,34 @@ def check_rcs_data_completeness(data: pl.DataFrame, _: pl.DataFrame, **config: d
         return True
     
     return False
+
+
+def _recording_hours_from_state(state_present: pl.DataFrame, config: dict) -> float:
+    """Wall-clock hours of non-null adaptive state, else row-count / sample_rate."""
+    SECONDS_PER_HOUR = 60 * 60
+    if state_present.height == 0:
+        return 0.0
+
+    for time_col in ("localTime", "DerivedTime"):
+        if time_col not in state_present.columns:
+            continue
+        t = state_present.get_column(time_col)
+        t_min, t_max = t.min(), t.max()
+        if t_min is None or t_max is None:
+            continue
+        try:
+            # Datetime columns
+            seconds = (t_max - t_min).total_seconds()
+        except AttributeError:
+            # Numeric timestamps (e.g. unix ms)
+            delta = float(t_max) - float(t_min)
+            # Heuristic: values >> 1e11 are likely ms since epoch
+            seconds = delta / 1000.0 if abs(delta) > 1e11 else delta
+        if seconds >= 0:
+            return seconds / SECONDS_PER_HOUR
+
+    sample_rate = config.get("sample_rate", 1)
+    return state_present.height / sample_rate / SECONDS_PER_HOUR
 
 
 # def check_data_length(data: pl.DataFrame, config: dict) -> bool:

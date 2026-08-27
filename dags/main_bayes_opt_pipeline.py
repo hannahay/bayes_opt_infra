@@ -74,7 +74,7 @@ def bayes_opt_main_pipeline(cfg: Optional[DictConfig] = None):
     reporter = init_reporter(config["reporter_config"])
 
     # Get sessions which have not been reported yet.
-    sessions_info = session_manager.get_new_sessions(run_tasks=False)
+    sessions_info = session_manager.get_new_sessions(run_tasks=True)
 
     participant_column = config["participant_column"]
 
@@ -146,6 +146,10 @@ def bayes_opt_main_pipeline(cfg: Optional[DictConfig] = None):
 
             next_trial = experiment_tracker.get_next_trial()
 
+            # Persist Ax state before Dropbox shipment so a permission failure
+            # does not lose a completed trial / next parameters.
+            experiment_tracker.save_experiment_to_json()
+
             # Ship new parameters to destination
             shipped_files = parameter_shipment.ship_parameters(
                 parameters=next_trial["parameters"],
@@ -158,7 +162,7 @@ def bayes_opt_main_pipeline(cfg: Optional[DictConfig] = None):
             # Save session to reported sessions csv
             session_manager.update_reported_sessions(participant_sessions)
 
-            # Save updated experiment back to the json file
+            # Save updated experiment back to the json file (again after amp-cache updates)
             experiment_tracker.save_experiment_to_json()
 
 
