@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from prefect import flow, tags
 from prefect.settings import PREFECT_API_URL
 from omegaconf import DictConfig, OmegaConf
@@ -8,11 +6,9 @@ from pathlib import Path
 import sys
 from dotenv import load_dotenv
 import os
-from typing import Optional
-# Add project root to path (insert so it's found regardless of cwd)
-project_root = Path(__file__).resolve().parent.parent
-if str(project_root) not in sys.path:
-    sys.path.insert(0, str(project_root))
+# Add project root to path
+project_root = Path(__file__).parent.parent
+sys.path.append(str(project_root))
 
 from src.object_inits import *
 
@@ -27,21 +23,8 @@ if api_url:
 else:
     raise ValueError("PREFECT_API_URL not found in .env file")
 
-
-def _load_hydra_config() -> DictConfig:
-    """Load config_main for Prefect deployments (no Hydra CLI)."""
-    configs_dir = project_root / "configs"
-    with hydra.initialize_config_dir(
-        version_base=None,
-        config_dir=str(configs_dir),
-    ):
-        return hydra.compose(config_name="config_main")
-
-
 @flow(log_prints=True)
-def bayes_opt_main_pipeline(cfg: Optional[DictConfig] = None):
-    if cfg is None:
-        cfg = _load_hydra_config()
+def bayes_opt_main_pipeline(cfg: DictConfig):
 
     # Convert DictConfig to a dictionary
     config = OmegaConf.to_container(cfg, resolve=True)
@@ -74,7 +57,7 @@ def bayes_opt_main_pipeline(cfg: Optional[DictConfig] = None):
     reporter = init_reporter(config["reporter_config"])
 
     # Get sessions which have not been reported yet.
-    sessions_info = session_manager.get_new_sessions(run_tasks=True)
+    sessions_info = session_manager.get_new_sessions(run_tasks=False)
 
     participant_column = config["participant_column"]
 
@@ -146,10 +129,6 @@ def bayes_opt_main_pipeline(cfg: Optional[DictConfig] = None):
 
             next_trial = experiment_tracker.get_next_trial()
 
-            # Persist Ax state before Dropbox shipment so a permission failure
-            # does not lose a completed trial / next parameters.
-            experiment_tracker.save_experiment_to_json()
-
             # Ship new parameters to destination
             shipped_files = parameter_shipment.ship_parameters(
                 parameters=next_trial["parameters"],
@@ -162,7 +141,7 @@ def bayes_opt_main_pipeline(cfg: Optional[DictConfig] = None):
             # Save session to reported sessions csv
             session_manager.update_reported_sessions(participant_sessions)
 
-            # Save updated experiment back to the json file (again after amp-cache updates)
+            # Save updated experiment back to the json file
             experiment_tracker.save_experiment_to_json()
 
 

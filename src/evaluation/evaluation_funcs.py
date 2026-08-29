@@ -6,6 +6,11 @@ import bidict
 import numpy as np
 from prefect import task
 
+from src.data_source.data_source_funcs import (
+    POWER_BAND5_COL,
+    prepare_trial_nrem_delta_series,
+)
+
 
 def find_binary_pattern_match(df: pl.DataFrame, column: str = None, value_to_match: str = None, window_length: int = None, 
                              match_threshold: float = 1.0) -> tuple[int, pl.DataFrame]:
@@ -139,35 +144,19 @@ def calculate_bilateral_reward_and_sem(
         ), 'r') as f:
             pattern_match_config = json.load(f)
 
-        window_length = pattern_match_config["window_length"]
-        corr_threshold = pattern_match_config["correlation_threshold"]
-        first_n_of_each_session_to_drop_in_fft_intervals = pattern_match_config["first_n_of_each_session_to_drop"]
-        
+        with open(pattern_match_config_path.format(
+            participant=participant,
+            device=device
+        ), 'r') as f:
+            pattern_match_config = json.load(f)
+
         data = session_data_dict[side]
 
-        # Drop beginning of each session to avoid artifacts.
-        if first_n_of_each_session_to_drop_in_fft_intervals > 0:
-            # n is in units of FFT intervals. So need get row number that corresponds. 5m samples at 500Hz is the first ~3 minutes of data... probably enough to get past the first artifact.
-            row_index_to_slice_at = data.head(5_000_000).with_row_index().filter(pl.col('Power_Band5').is_not_null()).get_column('index').first()
-            data = data.slice(row_index_to_slice_at, None)
-
-        # Get data in NREM state
-        nrem_delta_power = data.filter(
-            # Filter for NREM state
-            (pl.col("Adaptive_CurrentAdaptiveState") == nrem_state_mapping["NREM"]) &
-            # Filter where the current target amp is at target (to avoid ramping sections)
-            (pl.col("Adaptive_CurrentProgramAmplitudesInMilliamps").list.get(0) == current_target_amps[side])
-        # Select the columns of interest
-        ).select(
-            pl.col('localTime'),
-            pl.col("Adaptive_Ld0_featureInputs").list.get(0),
-            pl.col("Adaptive_CurrentAdaptiveState")
-        # Filter out duplicate values of first Ld0. Each FFT cycle prints out identical values until a new updateRate cycle is reached.
-        ).filter(
-            pl.col("Adaptive_Ld0_featureInputs").diff().abs() != 0
-        # Add a column for time since start
-        ).with_columns(
-            (pl.col("localTime") - pl.col("localTime").min()).dt.total_seconds().cast(pl.Float64).alias("Time_Since_Start_Seconds")
+        nrem_delta_power = prepare_trial_nrem_delta_series(
+            data,
+            nrem_label=nrem_state_mapping["NREM"],
+            target_amp=current_target_amps[side],
+            pattern_match_config=pattern_match_config,
         )
 
         if nrem_delta_power.height == 0:
@@ -175,32 +164,17 @@ def calculate_bilateral_reward_and_sem(
             print(f"Target amps: {current_target_amps[side]}... may be incorrect for this Session")
             continue
 
-
-        inferred_first_n_after_filtering_for_NREM = find_binary_pattern_match(
-            nrem_delta_power, 
-            'Adaptive_CurrentAdaptiveState', 
-            value_to_match=nrem_state_mapping["NREM"], 
-            window_length=window_length, 
-            match_threshold=corr_threshold
-        )
-        if inferred_first_n_after_filtering_for_NREM == -1:
-            print(f"NREM correlation threshold failed for {participant} {side}...")
-            print(f"Target amps: {current_target_amps[side]}... may be incorrect for this Session")
-            continue
-        else:
-            nrem_delta_power = nrem_delta_power.slice(inferred_first_n_after_filtering_for_NREM, None)
-
-
-        nrem_delta_power = add_running_average(nrem_delta_power, "Adaptive_Ld0_featureInputs")
+        nrem_delta_power = add_running_average(nrem_delta_power, POWER_BAND5_COL)
+        delta_running_col = f"{POWER_BAND5_COL}_running_average"
 
         # Get baseline mean and std from baseline_running_stats
         baseline_mean_and_std = nrem_delta_power.tail(1).join_asof(
             baseline_running_stats, on='Time_Since_Start_Seconds', strategy='nearest'
-        ).select("Adaptive_Ld0_featureInputs_running_average", "Mean", "Std")
+        ).select(delta_running_col, "Mean", "Std")
 
         baseline_mean = baseline_mean_and_std.select("Mean").item()
         baseline_std = baseline_mean_and_std.select("Std").item()
-        nrem_running_delta_avg = baseline_mean_and_std.select("Adaptive_Ld0_featureInputs_running_average").item()
+        nrem_running_delta_avg = baseline_mean_and_std.select(delta_running_col).item()
         zscored_nrem_running_delta_avg = zscore_reward(nrem_running_delta_avg, baseline_mean, baseline_std)
 
         # Calculate time in NREM, and z-score it

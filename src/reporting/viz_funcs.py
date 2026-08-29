@@ -11,8 +11,19 @@ import json
 import bidict
 from pathlib import Path
 import copy
+
+from src.data_source.data_source_funcs import (
+    ADAPTIVE_STATE_COL,
+    AMP_MA_COL,
+    DEFAULT_DISCONNECTION_GAP_S,
+    POWER_BAND5_COL,
+    power_band_disconnection_intervals,
+    prepare_trial_nrem_delta_series,
+)
+
+
 def extrapolate_column(
-    df: pl.DataFrame, 
+    df: pl.DataFrame,
     column_name: str = 'Power_Band5',
     extrapolation_duration_hours: float = 2.0,
     num_seconds_for_power_averaging: int = 15
@@ -251,6 +262,7 @@ def plot_session_against_baseline_aggregate(
     nrem_state_base_path: str = None,
     current_target_amps_path: str = None,
     baseline_running_stats_path: str = None,
+    pattern_match_config_path: str = None,
     session_info: pl.DataFrame = None,
     title: str = None,
 ) -> plt.Figure:
@@ -281,23 +293,24 @@ def plot_session_against_baseline_aggregate(
     # Load the baseline running stats from the provided path
     baseline_running_stats = pl.read_parquet(baseline_running_stats_path.format(participant=participant, device=device))
 
-    # Filter the data df for NREM state and target amp
-    nrem_delta_power = df.filter(
-        # Filter for NREM state
-        (pl.col("Adaptive_CurrentAdaptiveState") == nrem_state_mapping["NREM"])
-        # Select the columns of interest
-        ).select(
-            pl.col('localTime'),
-            pl.col("Adaptive_Ld0_featureInputs").list.get(0)
-        # Filter out duplicate values of first Ld0. Each FFT cycle prints out identical values until a new updateRate cycle is reached.
-        ).filter(
-            pl.col("Adaptive_Ld0_featureInputs").diff().abs() != 0
-        # Add a column for time since start
-        ).with_columns(
-            (pl.col("localTime") - pl.col("localTime").min()).dt.total_seconds().cast(pl.Float64).alias("Time_Since_Start_Seconds")
+    with open(
+        pattern_match_config_path.format(participant=participant, device=device),
+        "r",
+    ) as f:
+        pattern_match_config = json.load(f)
+
+    target_amp = current_target_amps["Left"]
+    nrem_label = nrem_state_mapping["NREM"]
+
+    nrem_delta_power = prepare_trial_nrem_delta_series(
+        df,
+        nrem_label=nrem_label,
+        target_amp=target_amp,
+        pattern_match_config=pattern_match_config,
     )
 
-    nrem_delta_power = add_running_average(nrem_delta_power, "Adaptive_Ld0_featureInputs")
+    nrem_delta_power = add_running_average(nrem_delta_power, POWER_BAND5_COL)
+    delta_running_col = f"{POWER_BAND5_COL}_running_average"
 
     # Create line plots of Time_Since_Start_Seconds vs Mean and individual sessions
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 6))
@@ -323,10 +336,13 @@ def plot_session_against_baseline_aggregate(
                     color='gray', alpha=0.15, label='±1 Std Dev')
 
 
-    # Plot Power_Band5_running_average as bright blue line
-    ax1.plot(nrem_delta_power.get_column("Time_Since_Start_Seconds").to_numpy(),
-            nrem_delta_power.get_column("Adaptive_Ld0_featureInputs_running_average").to_numpy(),
-            linewidth=2, color='blue', label='Power Band 5 Running Average')
+    ax1.plot(
+        nrem_delta_power.get_column("Time_Since_Start_Seconds").to_numpy(),
+        nrem_delta_power.get_column(delta_running_col).to_numpy(),
+        linewidth=2,
+        color="blue",
+        label="Trial NREM Power Band 5 Running Average",
+    )
 
     # Plot each session with semi-transparent lines for comparison
     for session in session_columns:
@@ -350,12 +366,14 @@ def plot_session_against_baseline_aggregate(
     ax2.fill_between(filtered_time, filtered_mean - filtered_std, filtered_mean + filtered_std, 
                     color='gray', alpha=0.15, label='±1 Std Dev')
 
-
-    # Plot Power_Band5_running_average as bright blue line (filtered to match the time range)
     filtered_nrem_delta = nrem_delta_power.filter(pl.col("Time_Since_Start_Seconds") >= 3600)
-    ax2.plot(filtered_nrem_delta.get_column("Time_Since_Start_Seconds").to_numpy(),
-            filtered_nrem_delta.get_column("Adaptive_Ld0_featureInputs_running_average").to_numpy(),
-            linewidth=2, color='blue', label='Power Band 5 Running Average')
+    ax2.plot(
+        filtered_nrem_delta.get_column("Time_Since_Start_Seconds").to_numpy(),
+        filtered_nrem_delta.get_column(delta_running_col).to_numpy(),
+        linewidth=2,
+        color="blue",
+        label="Trial NREM Power Band 5 Running Average",
+    )
 
 
     # Plot randomly selected sessions with thinner, semi-transparent lines
@@ -382,82 +400,108 @@ def plot_adaptive_state_and_amplitude(
     df: pl.DataFrame,
     nrem_state_base_path: str = None,
     title: str = None,
-    figsize: tuple = (12, 8),
+    figsize: tuple = (12, 10),
     session_info: pl.DataFrame = None,
     **kwargs
 ) -> plt.Figure:
-    """
-    Plot adaptive state and amplitude data over time using matplotlib.
-    """
-    # Extract session number and filter session_info
-    session_number = df.filter(pl.col("SessionNumber").is_not_null()).get_column("SessionNumber").unique().first()
-    session_info_filtered = session_info.filter(pl.col("Session#").str.contains(session_number)) # Assumes that sessions corresponding to the same unit of analysis are aggregated in filepath.
-    participant = session_info_filtered.get_column("RCS#").unique().item()
-    device = session_info_filtered.get_column("Device").unique().item()
-
-    # Load the NREM state mapping from the provided path
-    with open(Path(nrem_state_base_path.format(
-        participant=participant,
-        device=device
-    )), 'r') as f:
-        nrem_state_mapping = json.load(f)
-
-    # Prepare data
-    filtered_df = df.filter(pl.col("Adaptive_CurrentAdaptiveState").is_not_null()).with_columns(
-        pl.col("Adaptive_CurrentProgramAmplitudesInMilliamps").list.get(0).alias("Amplitude"),
-        pl.when(pl.col("Adaptive_CurrentAdaptiveState") == "State 0").then(0).otherwise(1).alias("Adaptive_State")
+    """Plot adaptive state, reconstructed amplitude (amp_mA), and delta power."""
+    disconnect_intervals = power_band_disconnection_intervals(
+        df, gap_threshold_s=DEFAULT_DISCONNECTION_GAP_S
     )
-    min_time = filtered_df["localTime"].min()
-    filtered_df = filtered_df.with_columns(
-        (pl.col("localTime") - min_time).dt.total_seconds().alias("time_since_start")
+    plot_base = df
+    if disconnect_intervals:
+        in_disconnect = pl.lit(False)
+        for t0, t1 in disconnect_intervals:
+            in_disconnect = in_disconnect | (
+                (pl.col("localTime") > t0) & (pl.col("localTime") < t1)
+            )
+        plot_base = df.with_columns(
+            pl.when(in_disconnect)
+            .then(None)
+            .otherwise(pl.col(ADAPTIVE_STATE_COL))
+            .alias(ADAPTIVE_STATE_COL),
+            pl.when(in_disconnect)
+            .then(None)
+            .otherwise(pl.col(AMP_MA_COL) if AMP_MA_COL in df.columns else pl.col(ADAPTIVE_STATE_COL))
+            .alias(AMP_MA_COL if AMP_MA_COL in df.columns else ADAPTIVE_STATE_COL),
+        )
+
+    min_time = plot_base["localTime"].min()
+    state_df = (
+        plot_base.filter(pl.col(ADAPTIVE_STATE_COL).is_not_null())
+        .unique(subset=["localTime"], maintain_order=True)
+        .with_columns(
+            pl.when(pl.col(ADAPTIVE_STATE_COL) == "State 0")
+            .then(0)
+            .otherwise(1)
+            .alias("Adaptive_State"),
+            (pl.col("localTime") - min_time).dt.total_seconds().alias("time_since_start"),
+        )
+        .select(["time_since_start", "Adaptive_State"])
     )
-    df_pd = filtered_df.to_pandas()
 
-    nrem_state_mapping_int = {0: "State 0", 1: "State 1"}
-    nrem_state_mapping_int = {k: nrem_state_mapping[v] for k, v in nrem_state_mapping_int.items()}
+    if AMP_MA_COL in plot_base.columns:
+        amp_df = (
+            plot_base.filter(pl.col(AMP_MA_COL).is_not_null())
+            .unique(subset=["localTime"], maintain_order=True)
+            .with_columns(
+                (pl.col("localTime") - min_time).dt.total_seconds().alias("time_since_start")
+            )
+            .select(["time_since_start", AMP_MA_COL])
+        )
+        amp_col = AMP_MA_COL
+    else:
+        amp_df = (
+            plot_base.filter(pl.col("Adaptive_CurrentProgramAmplitudesInMilliamps").is_not_null())
+            .unique(subset=["localTime"], maintain_order=True)
+            .with_columns(
+                pl.col("Adaptive_CurrentProgramAmplitudesInMilliamps").list.get(0).alias("Amplitude"),
+                (pl.col("localTime") - min_time).dt.total_seconds().alias("time_since_start"),
+            )
+            .select(["time_since_start", "Amplitude"])
+        )
+        amp_col = "Amplitude"
 
-    # Create matplotlib subplots
-    fig, axes = plt.subplots(2, 1, figsize=figsize, sharex=True)
-    ax_state, ax_amp = axes
+    has_delta = POWER_BAND5_COL in df.columns
+    n_panels = 3 if has_delta else 2
+    fig, axes = plt.subplots(n_panels, 1, figsize=figsize, sharex=True)
+    if n_panels == 1:
+        axes = [axes]
 
-    # Plot adaptive state
-    ax_state.plot(
-        df_pd["time_since_start"],
-        df_pd["Adaptive_State"],
-        color='orange',
-        linewidth=2,
-        label="Adaptive State"
-    )
-    ax_state.set_ylabel("State")
-    ax_state.set_yticks(list(nrem_state_mapping_int.keys()))
-    ax_state.set_yticklabels(list(nrem_state_mapping_int.values()))
-    ax_state.set_title("Adaptive State Over Time")
-    ax_state.legend(frameon=False)
-    ax_state.spines['top'].set_visible(False)
-    ax_state.spines['right'].set_visible(False)
+    state_pd = state_df.to_pandas()
+    amp_pd = amp_df.to_pandas()
 
-    # Plot amplitude
-    ax_amp.plot(
-        df_pd["time_since_start"],
-        df_pd["Amplitude"],
-        color='blue',
-        linewidth=2,
-        label="Amplitude (mA)"
-    )
-    ax_amp.set_xlabel("Time Since Start (seconds)")
-    ax_amp.set_ylabel("Amplitude (mA)")
-    ax_amp.set_title("Amplitude Over Time")
-    ax_amp.legend(frameon=False)
-    ax_amp.spines['top'].set_visible(False)
-    ax_amp.spines['right'].set_visible(False)
+    axes[0].plot(state_pd["time_since_start"], state_pd["Adaptive_State"], color="orange", linewidth=1)
+    axes[0].set_ylabel("State")
+    axes[0].set_yticks([0, 1])
+    axes[0].set_yticklabels(["State 0", "State 1"])
+    axes[0].set_title("Adaptive State Over Time")
 
-    # Set overall title
+    axes[1].plot(amp_pd["time_since_start"], amp_pd[amp_col], color="blue", linewidth=1)
+    axes[1].set_ylabel("Amplitude (mA)")
+    axes[1].set_title("Delivered Amplitude (amp_mA)")
+
+    if has_delta:
+        delta_df = (
+            df.filter(pl.col(POWER_BAND5_COL).is_not_null())
+            .with_columns(
+                (pl.col("localTime") - min_time).dt.total_seconds().alias("time_since_start")
+            )
+            .select(["time_since_start", POWER_BAND5_COL])
+        )
+        delta_pd = delta_df.to_pandas()
+        axes[2].plot(
+            delta_pd["time_since_start"], delta_pd[POWER_BAND5_COL], color="green", linewidth=1
+        )
+        axes[2].set_ylabel("Power_Band5")
+        axes[2].set_title("Delta Band Power (FFT)")
+        axes[2].set_xlabel("Time Since Start (seconds)")
+    else:
+        axes[1].set_xlabel("Time Since Start (seconds)")
+
     if title:
         fig.suptitle(title)
-    else:
-        fig.suptitle("Adaptive State and Amplitude Over Time")
-
-    plt.tight_layout(rect=[0, 0, 1, 0.97])
+    plt.tight_layout()
     return fig
 
 

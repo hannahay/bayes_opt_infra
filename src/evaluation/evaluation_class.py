@@ -29,30 +29,11 @@ class Evaluation:
         self._evaluate = self._evaluate_task[self.func_name]
         self.last_result: Optional[Dict[str, float]] = None
 
-    # def _load_supporting_params(self, participant: str, device: str) -> None:
-    #     """Load supporting parameters for the current participant and device."""
-    #     for param_name, path_template in self.supporting_params_paths.items():
-    #         path = path_template.format(participant=participant, device=device)
-    #         try:
-    #             with open(path, 'r') as f:
-    #                 self.supporting_params[param_name] = json.load(f)
-    #         except Exception as e:
-    #             warnings.warn(f"Failed to load supporting parameter {param_name} from {path}: {str(e)}")
-
     def evaluate(self, session_data: pl.DataFrame, participant: str) -> Dict[str, float]:
         """
         Evaluate objective(s) from session data.
         Returns a dictionary with the objective name(s) and value(s).
         """
-        # Get participant and device info from session data
-        # participant = session_data["participant"].unique()[0]
-        # device = session_data["device"].unique()[0]
-        
-        # Load supporting parameters if paths are configured
-        # if self.supporting_params_paths:
-        #     self._load_supporting_params(participant, device)
-        
-        # Pass both session data and supporting params to evaluation function
         result = self._evaluate(session_data, participant)
         if not isinstance(result, dict):
             warnings.warn(f"Expected dictionary but got {type(result)}")

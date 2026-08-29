@@ -35,19 +35,17 @@ class ExperimentTracker:
 
 
     def get_trial_index(self) -> int:
-        """
-        Get the index of the current trial
-        """
-        putative_index = len(self._ax_client.experiment.trials) - 1
-        if self._ax_client.experiment.trials[putative_index].status.is_running:
+        """Index of the trial being scored (last completed or currently running)."""
+        trials = self._ax_client.experiment.trials
+        if len(trials) == 0:
+            return 0
+        putative_index = len(trials) - 1
+        if trials[putative_index].status.is_running:
             return putative_index
-        elif len(self._ax_client.experiment.running_trial_indices) > 0:
-            print(f"Trial {putative_index} is not running, assigning to trial {list(self._ax_client.experiment.running_trial_indices)[0]}")
-            putative_index = list(self._ax_client.experiment.running_trial_indices)[0]
-            return putative_index
-        else:
-            print(f"Trial {putative_index} is also not running, forcing new trial {putative_index + 1}")
-            return putative_index + 1
+        running = list(self._ax_client.experiment.running_trial_indices)
+        if running:
+            return running[0]
+        return putative_index
     
 
     def update_experiment(self, evaluation_result: Dict[str, float]) -> Dict[str, Any]:
